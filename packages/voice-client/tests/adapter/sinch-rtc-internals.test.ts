@@ -1,5 +1,6 @@
 import { CallClientInstance } from 'sinch-rtc/npm/src/calling/CallClientInstance';
 import { DefaultSinchClient } from 'sinch-rtc/npm/src/DefaultSinchClient';
+import { DefaultCall } from 'sinch-rtc/npm/src/calling/DefaultCall';
 import { DefaultCallClient } from 'sinch-rtc/npm/src/calling/DefaultCallClient';
 import { InstanceController } from 'sinch-rtc/npm/src/instance/InstanceController';
 
@@ -72,5 +73,22 @@ describe('the parts of sinch-rtc the adapter reaches into', () => {
       jest.runAllTimers();
       expect(updateInstance).not.toHaveBeenCalled();
     });
+  });
+});
+
+/** The digits `sendDigits()` takes are the ones the library takes, so its rule is checked here too. */
+describe('the digits sinch-rtc takes', () => {
+  const send = (digits: string) => {
+    const insertDtmf = jest.fn(async () => true);
+    DefaultCall.prototype.sendDtmf.call({ peerConnectionClient: { insertDtmf } } as never, digits);
+    return insertDtmf;
+  };
+
+  test('a comma is a pause, handed to the browser with the digits around it', () => {
+    expect(send('1,2#')).toHaveBeenCalledWith('1,2#');
+  });
+
+  test('anything else is refused', () => {
+    expect(() => send('12x')).toThrow('Invalid DTMF keys');
   });
 });
