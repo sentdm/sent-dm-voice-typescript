@@ -117,7 +117,7 @@ export async function callBen(client: SentVoice) {
 }
 ```
 
-A call moves through `initiated`, `ringing`, `answered` and `connected`, and ends as `completed`, `failed`, `busy` or `noAnswer`, which `disconnected` reports. `hangup()` ends it, `mute()` toggles the microphone, `sendDigits()` sends DTMF, and `getStats()` reads its jitter, packet loss and round-trip time. `client.activeCall` is the call placed or answered last, until that call ends, and `activeCallChanged` reports each change. `client.calls` lists every call in progress.
+A call moves through `initiated`, `ringing`, `answered` and `connected`, and ends as `completed`, `failed`, `busy` or `noAnswer`, which `disconnected` reports. `hangup()` ends it, `mute()` toggles the microphone, `sendDigits()` sends DTMF, with a comma for a pause, and `getStats()` reads its jitter, packet loss and round-trip time. `client.activeCall` is the call placed or answered last, until that call ends, and `activeCallChanged` reports each change. `client.calls` lists every call in progress.
 
 The SDK plays the other party through an audio element it creates. Pass your own with the `audio: { element }` option.
 

@@ -1,5 +1,8 @@
 import { CallClientInstance } from 'sinch-rtc/npm/src/calling/CallClientInstance';
+import { DefaultSinchClient } from 'sinch-rtc/npm/src/DefaultSinchClient';
+import { DefaultCall } from 'sinch-rtc/npm/src/calling/DefaultCall';
 import { DefaultCallClient } from 'sinch-rtc/npm/src/calling/DefaultCallClient';
+import { InstanceController } from 'sinch-rtc/npm/src/instance/InstanceController';
 
 /**
  * With `incomingCalls.endDialingCall`, the adapter wraps the invite handler of the provider's library and
@@ -32,7 +35,60 @@ describe('the parts of sinch-rtc the adapter reaches into', () => {
     expect(String(CallClientInstance)).toContain('this.instanceId = instanceId');
   });
 
-  test('ending any call cancels the one signaling subscription, which is why two calls never coexist', () => {
-    expect(String(CallClientInstance)).toMatch(/onCallEnded:[\s\S]{0,400}this\.cancelSubscription\(\)/);
+  test('calls share one signaling subscription, which the last of them to end cancels', () => {
+    expect(String(CallClientInstance)).toMatch(
+      /onCallEnded:[\s\S]{0,400}if \(!this\.hasActiveCall\(\)\)\s+this\.cancelSubscription\(\)/,
+    );
+  });
+
+  test('terminating the client hangs up its calls, so the adapter waits for the last one to end', () => {
+    const client = DefaultSinchClient.prototype as unknown as Record<string, unknown>;
+    expect(String(client['terminate'])).toContain('this.stop()');
+    expect(String(client['stop'])).toContain('this.defaultCallClient.terminateActiveCalls()');
+  });
+
+  describe('turning push off', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    const turnPushOff = () => {
+      const updateInstance = jest.fn();
+      const instanceController: InstanceController = Object.assign(
+        Object.create(InstanceController.prototype),
+        { capabilities: ['push.4', 'push.5'], updateInstance },
+      );
+      void DefaultSinchClient.prototype.disableManagedPushSupport.call({ instanceController } as never);
+      return { instanceController, updateInstance };
+    };
+
+    test('updates the instance a moment later, which the next client for the user reuses', () => {
+      const { updateInstance } = turnPushOff();
+      jest.runAllTimers();
+      expect(updateInstance).toHaveBeenCalledTimes(1);
+    });
+
+    test('leaves the instance alone once its controller is terminated', () => {
+      const { instanceController, updateInstance } = turnPushOff();
+      instanceController.terminate();
+      jest.runAllTimers();
+      expect(updateInstance).not.toHaveBeenCalled();
+    });
+  });
+});
+
+/** The digits `sendDigits()` takes are the ones the library takes, so its rule is checked here too. */
+describe('the digits sinch-rtc takes', () => {
+  const send = (digits: string) => {
+    const insertDtmf = jest.fn(async () => true);
+    DefaultCall.prototype.sendDtmf.call({ peerConnectionClient: { insertDtmf } } as never, digits);
+    return insertDtmf;
+  };
+
+  test('a comma is a pause, handed to the browser with the digits around it', () => {
+    expect(send('1,2#')).toHaveBeenCalledWith('1,2#');
+  });
+
+  test('anything else is refused', () => {
+    expect(() => send('12x')).toThrow('Invalid DTMF keys');
   });
 });

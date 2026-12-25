@@ -42,6 +42,6 @@
     "./sw.js": "./dist/sw.js"
   },
   "devDependencies": {
-    "sinch-rtc": "2.49.11"
+    "sinch-rtc": "2.52.7"
   }
 }
