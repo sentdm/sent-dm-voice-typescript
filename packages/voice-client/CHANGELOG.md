@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.1](https://github.com/sentdm/sent-dm-voice-typescript/compare/voice-client-v0.3.0...voice-client-v0.3.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* a call that arrives as the app unregisters keeps ringing on the user's other devices ([5243e00](https://github.com/sentdm/sent-dm-voice-typescript/commit/5243e00969e3099808038eeba4d65e1b1586424b))
+* sendDigits() takes a comma as a pause instead of throwing ([5c14586](https://github.com/sentdm/sent-dm-voice-typescript/commit/5c1458687271563055105bd044629e08352a2492))
+
+
+### Chores
+
+* **deps:** update the calling library the web client bundles ([51624d5](https://github.com/sentdm/sent-dm-voice-typescript/commit/51624d56ef49d5943d97c9cf19851519578c4523))
+
 ## [0.3.0](https://github.com/sentdm/sent-dm-voice-typescript/compare/voice-client-v0.2.1...voice-client-v0.3.0) (2026-11-21)
 
 
