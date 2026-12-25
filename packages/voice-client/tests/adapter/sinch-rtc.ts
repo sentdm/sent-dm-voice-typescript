@@ -216,6 +216,9 @@ export class FakeClient {
   push: [serviceWorker: string | undefined, registrationOptions: RegistrationOptions | undefined] | undefined;
   #listeners: ClientListener[] = [];
   #started = false;
+  #instanceUpdate: ReturnType<typeof setTimeout> | undefined;
+  /** As the library does: turning push off reaches the instance the next client reuses, unless cancelled. */
+  readonly instanceController = { terminate: () => clearTimeout(this.#instanceUpdate) };
 
   constructor(readonly settings: { applicationKey?: string; userId?: string; environmentHost?: string }) {}
 
@@ -256,11 +259,13 @@ export class FakeClient {
 
   async disableManagedPushSupport(): Promise<void> {
     this.log.push('disableManagedPushSupport');
+    this.#instanceUpdate = setTimeout(() => this.log.push('push taken off the instance'), 500);
   }
 
   /** As the library does: every call still in progress is hung up with the client. */
   terminate(): void {
     this.#started = false;
+    this.instanceController.terminate();
     this.log.push('terminate');
     for (const call of this.callClient.getInstance().calls) {
       if (call.details.endCause === CallEndCause.None) call.hangup();

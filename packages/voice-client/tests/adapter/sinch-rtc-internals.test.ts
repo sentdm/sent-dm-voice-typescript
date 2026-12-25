@@ -45,6 +45,51 @@ describe('the parts of sinch-rtc the adapter reaches into', () => {
     expect(String(client['terminate'])).toContain('this.stop()');
     expect(String(client['stop'])).toContain('this.defaultCallClient.terminateActiveCalls()');
   });
+
+  describe('turning push off', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      Object.assign(globalThis, { localStorage: { getItem: () => null, setItem() {}, removeItem() {} } });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+      Reflect.deleteProperty(globalThis, 'localStorage');
+    });
+
+    const turnPushOff = () => {
+      const client = new DefaultSinchClient({
+        applicationKey: 'key',
+        userId: 'user',
+        baseUrl: 'https://provider.example',
+        mediaManager: {} as never,
+      });
+      const { instanceController } = client as unknown as {
+        instanceController: {
+          terminate(): void;
+          toggleCapability(capability: string, enabled: boolean): void;
+          updateInstance(): Promise<void>;
+        };
+      };
+      instanceController.toggleCapability('push.4', true);
+      jest.runAllTimers();
+      const updateInstance = jest.spyOn(instanceController, 'updateInstance').mockResolvedValue();
+      void client.disableManagedPushSupport();
+      return { instanceController, updateInstance };
+    };
+
+    test('updates the instance a moment later, which the next client for the user reuses', () => {
+      const { updateInstance } = turnPushOff();
+      jest.runAllTimers();
+      expect(updateInstance).toHaveBeenCalledTimes(1);
+    });
+
+    test('leaves the instance alone once its controller is terminated', () => {
+      const { instanceController, updateInstance } = turnPushOff();
+      instanceController.terminate();
+      jest.runAllTimers();
+      expect(updateInstance).not.toHaveBeenCalled();
+    });
+  });
 });
 
 /** The digits `sendDigits()` takes are the ones the library takes, so its rule is checked here too. */

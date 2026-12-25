@@ -225,6 +225,18 @@ describe('SinchAdapter', () => {
     expect(second.isStarted()).toBe(true);
   });
 
+  test('unregister during a call leaves push on the instance, which registering again reuses', async () => {
+    jest.useFakeTimers();
+    await adapter.register(providerCredential());
+    const client = lastClient();
+    await adapter.call(phone);
+
+    await adapter.unregister();
+    jest.advanceTimersByTime(1_000);
+
+    expect(client.log).toEqual(['setSupportManagedPush', 'start', 'disableManagedPushSupport']);
+  });
+
   test('a client that was unregistered is terminated when its own calls end, whatever the next one is doing', async () => {
     await adapter.register(providerCredential());
     const first = lastClient();

@@ -48,9 +48,10 @@ the WebRTC bundle out of pages that never register. A load that fails rejects wi
   been registered since. _Source:_ terminating a client declines a call that still rings on it, which ends the
   call for the caller, so an unannounced one is left to ring out.
 - _Source:_ `disableManagedPushSupport()` schedules an update that takes push off the instance 500 ms later, and
-  `terminate()` cancels it. A client kept up for a call therefore sends it. Registering again reuses the instance
-  and schedules one that puts push back, which is skipped when the service worker takes longer than those 500 ms
-  to register: checklist step 7 covers a call that arrives after that.
+  `terminate()` cancels it. A client kept up for a call would send it, and registering again reuses the instance:
+  the next client puts push back only when its service worker registers within 500 ms. So the adapter cancels the
+  update itself, through the instance controller, which is not typed; `tests/adapter/sinch-rtc-internals.test.ts`
+  checks it against the pinned library.
 
 ## Incoming calls
 

@@ -106,6 +106,18 @@ function addressedHere(invite: unknown, instanceId: unknown): boolean {
   );
 }
 
+/**
+ * Cancels the update that turning push off schedules. It would take push off the instance, which the next
+ * client registered for the user reuses, and that client's incoming calls would stop arriving. Terminating the
+ * client cancels it too, but only once its calls have ended.
+ *
+ * The member reached is not typed, and `tests/adapter/sinch-rtc-internals.test.ts` checks it.
+ */
+function keepPushOnInstance(client: SinchClient): void {
+  const { instanceController } = client as { instanceController?: { terminate?: () => void } };
+  instanceController?.terminate?.();
+}
+
 /** How long an invite waits for the dialing call to end before the library gets it anyway. */
 const endDialingTimeout = 2_000;
 
@@ -263,7 +275,9 @@ class SinchAdapter implements ProviderAdapter {
     this.#hold(client);
     this.#unregistered.add(client);
     try {
-      await client.disableManagedPushSupport();
+      const disabled = client.disableManagedPushSupport();
+      keepPushOnInstance(client);
+      await disabled;
     } finally {
       this.#release(client);
     }
