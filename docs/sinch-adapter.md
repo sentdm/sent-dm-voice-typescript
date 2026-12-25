@@ -39,14 +39,15 @@ the WebRTC bundle out of pages that never register. A load that fails rejects wi
   application. Change the constant if the production application lives in another region.
 - `register()` builds a client, enables managed push, then starts it. It resolves on `onClientStarted` and
   rejects on `onClientFailed`.
-- `onCredentialsRequired` is answered with the latest credential given to `register()`. Registering again
-  while registered only replaces that credential.
+- `onCredentialsRequired` is answered with the client's own latest credential. Registering again while
+  registered only replaces that credential.
 - `unregister()` calls `disableManagedPushSupport()`, which unregisters the service worker so an incoming push
   can no longer restart the client, then `terminate()`. Live calls keep running: _source:_ since 2.50.11
   `terminate()` hangs up every call of the client, so the adapter holds it back until none of that client's
   calls is live, being placed or ringing. Until then the client announces no call, also when another one has
-  been registered since. _Source:_ terminating a client declines a call that still rings on it, which ends the
-  call for the caller, so an unannounced one is left to ring out.
+  been registered since: the adapter replaces `onInvite` on its call client instance, because the library
+  declines an invite that finds a call in progress, on the user's other devices too. An invite the library was
+  already setting up is left to ring out unannounced, since terminating the client would decline it as well.
 - _Source:_ `disableManagedPushSupport()` schedules an update that takes push off the instance 500 ms later, and
   `terminate()` cancels it. A client kept up for a call would send it, and registering again reuses the instance:
   the next client puts push back only when its service worker registers within 500 ms. So the adapter cancels the

@@ -18,6 +18,7 @@ import {
   CallQualityWarningEventType,
   ErrorType,
   FakeAudio,
+  FakeCall,
   SinchError,
   calls,
   clients,
@@ -265,7 +266,10 @@ describe('SinchAdapter', () => {
     await adapter.unregister();
     await adapter.register(providerCredential());
 
-    const ringing = first.callClient.receiveCall(`${prefix}_ben`);
+    // The library was already setting this one up when the client was unregistered.
+    const ringing = new FakeCall('inbound', `${prefix}_ben`);
+    first.callClient.getInstance().calls.push(ringing);
+    first.callClient.getInstance().announce(ringing);
     expect(incoming).toEqual([]);
 
     fail(new Error('No call'));
@@ -276,6 +280,45 @@ describe('SinchAdapter', () => {
     ringing.end(CallEndCause.Canceled);
     expect(events).toEqual([]);
     expect(first.log).toContain('terminate');
+  });
+
+  test.each([false, true])(
+    'an invite never reaches the library of a client that was unregistered, which would decline it (endDialingCallOnIncoming: %s)',
+    async (endDialingCallOnIncoming) => {
+      const incoming: string[] = [];
+      await load({ endDialingCallOnIncoming });
+      adapter.onIncoming(({ callId }) => incoming.push(callId));
+      await adapter.register(providerCredential());
+      const first = lastClient();
+      const live = calls.get(await adapter.call(phone))!;
+      live.establish();
+      await adapter.unregister();
+      await adapter.register(providerCredential());
+
+      await first.callClient.invite(`${prefix}_ben`);
+      expect(first.callClient.getInstance().invites).toEqual([]);
+      expect(incoming).toEqual([]);
+
+      const announced = await lastClient().callClient.invite(`${prefix}_ben`);
+      expect(incoming).toEqual([announced!.id]);
+      expect(live.details.endCause).toBe(CallEndCause.None);
+    },
+  );
+
+  test('a client that was unregistered keeps its own credential when another user registers', async () => {
+    const own = providerCredential();
+    await adapter.register(own);
+    const first = lastClient();
+    await adapter.call(phone);
+    await adapter.unregister();
+    const next = providerCredential({ 'sent:number': '+38349333444' });
+    await adapter.register(next);
+
+    first.requestCredentials();
+    lastClient().requestCredentials();
+
+    expect(first.credentials).toEqual([own, own]);
+    expect(lastClient().credentials).toEqual([next, next]);
   });
 
   test('a client that fails to terminate leaves the outcome of its last call alone', async () => {
@@ -633,6 +676,19 @@ describe('SinchAdapter', () => {
       await lastClient().callClient.invite(`${prefix}_ben`);
 
       expect(placed.details.endCause).toBe(CallEndCause.None);
+      expect(incoming).toEqual([]);
+    });
+
+    test('is dropped when the client is unregistered while the dialing call ends', async () => {
+      await register({ endDialingCallOnIncoming: true });
+      await adapter.call(phone);
+      const { callClient } = lastClient();
+
+      const arriving = callClient.invite(`${prefix}_ben`);
+      await adapter.unregister();
+      await arriving;
+
+      expect(callClient.getInstance().invites).toEqual([]);
       expect(incoming).toEqual([]);
     });
 

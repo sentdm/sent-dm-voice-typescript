@@ -97,6 +97,19 @@ interface InviteHandler {
   onInvite?: (invite: unknown) => unknown;
 }
 
+function inviteHandler(client: SinchClient): InviteHandler | undefined {
+  return (client.callClient as { getInstance?: () => InviteHandler | undefined }).getInstance?.();
+}
+
+/**
+ * Keeps invites from a client that was unregistered. Its library would decline one that finds a call in
+ * progress, which ends that call on the user's other devices too.
+ */
+function dropInvites(client: SinchClient): void {
+  const instance = inviteHandler(client);
+  if (typeof instance?.onInvite === 'function') instance.onInvite = () => undefined;
+}
+
 /** Whether the invite is for this browser. Every device of the user hears the invites of all of them. */
 function addressedHere(invite: unknown, instanceId: unknown): boolean {
   const message = (invite as { message?: { isAddressedToInstance?: (id: unknown) => unknown } } | undefined)
@@ -125,7 +138,8 @@ class SinchAdapter implements ProviderAdapter {
   #sinch: Sinch;
   #options: AdapterOptions;
   #client: SinchClient | undefined;
-  #credential = '';
+  /** The latest credential of each client, for when its library asks for one again. */
+  #credentials = new WeakMap<SinchClient, string>();
   #inputDeviceId: string | undefined;
   #audio: HTMLAudioElement | undefined;
   #calls = new Map<string, Call>();
@@ -145,8 +159,8 @@ class SinchAdapter implements ProviderAdapter {
   }
 
   async register(credential: string): Promise<void> {
-    this.#credential = credential;
-    this.#client ??= await this.#start(credential).catch(rethrow);
+    if (this.#client) this.#credentials.set(this.#client, credential);
+    else this.#client = await this.#start(credential).catch(rethrow);
   }
 
   async unregister(): Promise<void> {
@@ -246,12 +260,14 @@ class SinchAdapter implements ProviderAdapter {
       .userId(userId)
       .environmentHost(environmentHost)
       .build();
+    this.#credentials.set(client, credential);
     const { url, scope } = this.#options.serviceWorker ?? {};
 
     try {
       await new Promise<void>((resolve, reject) => {
         client.addListener({
-          onCredentialsRequired: (_, registration) => void registration.register(this.#credential),
+          onCredentialsRequired: (_, registration) =>
+            void registration.register(this.#credentials.get(client) ?? credential),
           onClientStarted: ({ callClient }) => {
             callClient.addListener({ onIncomingCall: (_, call) => this.#receive(client, call) });
             if (this.#options.endDialingCallOnIncoming) this.#endDialingCallOnInvite(client);
@@ -274,6 +290,7 @@ class SinchAdapter implements ProviderAdapter {
   async #stop(client: SinchClient): Promise<void> {
     this.#hold(client);
     this.#unregistered.add(client);
+    dropInvites(client);
     try {
       const disabled = client.disableManagedPushSupport();
       keepPushOnInstance(client);
@@ -318,14 +335,13 @@ class SinchAdapter implements ProviderAdapter {
    * `tests/adapter/sinch-rtc-internals.test.ts` fails first.
    */
   #endDialingCallOnInvite(client: SinchClient): void {
-    const instance = (client.callClient as { getInstance?: () => InviteHandler | undefined }).getInstance?.();
+    const instance = inviteHandler(client);
     const onInvite = instance?.onInvite;
     if (!instance || typeof onInvite !== 'function') return;
 
     instance.onInvite = async (invite: unknown) => {
-      if (addressedHere(invite, instance.instanceId) && !this.#unregistered.has(client))
-        await this.#endDialing();
-      return onInvite.call(instance, invite);
+      if (addressedHere(invite, instance.instanceId)) await this.#endDialing();
+      return this.#unregistered.has(client) ? undefined : onInvite.call(instance, invite);
     };
   }
 
@@ -389,8 +405,8 @@ class SinchAdapter implements ProviderAdapter {
   }
 
   /**
-   * A call that reaches an unregistered client is announced to nobody, but still keeps that client up:
-   * terminating it would decline the call, which ends it on the user's other devices too.
+   * A call the library was already setting up when its client was unregistered is announced to nobody, but
+   * still keeps that client up: terminating it would decline the call, on the user's other devices too.
    */
   #leaveRinging(client: SinchClient, call: Call): void {
     const listener: CallListener = {
