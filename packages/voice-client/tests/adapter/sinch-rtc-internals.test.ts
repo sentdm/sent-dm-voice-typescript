@@ -2,6 +2,7 @@ import { CallClientInstance } from 'sinch-rtc/npm/src/calling/CallClientInstance
 import { DefaultSinchClient } from 'sinch-rtc/npm/src/DefaultSinchClient';
 import { DefaultCall } from 'sinch-rtc/npm/src/calling/DefaultCall';
 import { DefaultCallClient } from 'sinch-rtc/npm/src/calling/DefaultCallClient';
+import { InstanceController } from 'sinch-rtc/npm/src/instance/InstanceController';
 
 /**
  * With `incomingCalls.endDialingCall`, the adapter wraps the invite handler of the provider's library and
@@ -47,33 +48,16 @@ describe('the parts of sinch-rtc the adapter reaches into', () => {
   });
 
   describe('turning push off', () => {
-    beforeEach(() => {
-      jest.useFakeTimers();
-      Object.assign(globalThis, { localStorage: { getItem: () => null, setItem() {}, removeItem() {} } });
-    });
-    afterEach(() => {
-      jest.useRealTimers();
-      Reflect.deleteProperty(globalThis, 'localStorage');
-    });
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
 
     const turnPushOff = () => {
-      const client = new DefaultSinchClient({
-        applicationKey: 'key',
-        userId: 'user',
-        baseUrl: 'https://provider.example',
-        mediaManager: {} as never,
-      });
-      const { instanceController } = client as unknown as {
-        instanceController: {
-          terminate(): void;
-          toggleCapability(capability: string, enabled: boolean): void;
-          updateInstance(): Promise<void>;
-        };
-      };
-      instanceController.toggleCapability('push.4', true);
-      jest.runAllTimers();
-      const updateInstance = jest.spyOn(instanceController, 'updateInstance').mockResolvedValue();
-      void client.disableManagedPushSupport();
+      const updateInstance = jest.fn();
+      const instanceController: InstanceController = Object.assign(
+        Object.create(InstanceController.prototype),
+        { capabilities: ['push.4', 'push.5'], updateInstance },
+      );
+      void DefaultSinchClient.prototype.disableManagedPushSupport.call({ instanceController } as never);
       return { instanceController, updateInstance };
     };
 
