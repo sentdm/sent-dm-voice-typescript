@@ -111,7 +111,7 @@ export class FakeCall {
   unmute(): void {}
 
   sendDtmf(keys: string): void {
-    if (!/^[0-9#*abcdABCD]+$/.test(keys)) throw new ArgumentError('Invalid DTMF keys', 'keys');
+    if (!/^[0-9#*,abcdABCD]+$/.test(keys)) throw new ArgumentError('Invalid DTMF keys', 'keys');
   }
 
   async getPeerConnectionStats(): Promise<RTCStatsReport | null> {

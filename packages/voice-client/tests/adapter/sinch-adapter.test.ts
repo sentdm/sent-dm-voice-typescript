@@ -441,6 +441,15 @@ describe('SinchAdapter', () => {
     expect(providerDetailOf(thrown as SentVoiceError)).toBeInstanceOf(Error);
   });
 
+  test('a comma in the digits, a pause, reaches the provider call', async () => {
+    await adapter.register(providerCredential());
+    const callId = await adapter.call(phone);
+    const sendDtmf = jest.spyOn(calls.get(callId)!, 'sendDtmf');
+
+    expect(() => adapter.sendDigits(callId, '1,2')).not.toThrow();
+    expect(sendDtmf).toHaveBeenCalledWith('1,2');
+  });
+
   test('getStats reads audio jitter, packet loss and round-trip time from the peer connection', async () => {
     await adapter.register(providerCredential());
     const callId = await adapter.call(phone);
