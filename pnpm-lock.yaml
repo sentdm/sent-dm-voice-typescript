@@ -119,8 +119,8 @@ importers:
         version: 7.6.3
     devDependencies:
       sinch-rtc:
-        specifier: 2.49.11
-        version: 2.49.11
+        specifier: 2.52.7
+        version: 2.52.7
 
   packages/voice-client-core:
     dependencies:
@@ -2536,8 +2536,8 @@ packages:
   signal-exit@3.0.7:
     resolution: {integrity: sha512-wnD2ZE+l+SPC/uoS0vXeE9L1+0wuaMqKlfz9AMUo38JsyLSBWSFcHR1Rri62LZc12vLr1gb3jl7iwQhgwpAbGQ==}
 
-  sinch-rtc@2.49.11:
-    resolution: {integrity: sha512-c9k5RayTSNKejjUYuFfz4J9ly/KLk7lE7CUvdPA/gKCMaa9uUaInnXOitNyKVZi00VEFwVF+HCi5G7/9hV7/Sg==}
+  sinch-rtc@2.52.7:
+    resolution: {integrity: sha512-oVXVSwU4zqPNBXBmPdRw6t0tkyflxWRkN9vsjB/2MsKFS8B80HxYFVCYbcSg9Fl7c06SF9Do3rdbHjlHE7+aVw==}
     engines: {node: '>=16.0.0', npm: '>=8.0.0'}
 
   sisteransi@1.0.5:
@@ -5584,7 +5584,7 @@ snapshots:
 
   signal-exit@3.0.7: {}
 
-  sinch-rtc@2.49.11:
+  sinch-rtc@2.52.7:
     dependencies:
       crypto-js: 4.2.0
       fp-ts: 2.16.11

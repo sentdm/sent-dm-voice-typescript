@@ -106,6 +106,18 @@ function addressedHere(invite: unknown, instanceId: unknown): boolean {
   );
 }
 
+/**
+ * Cancels the update that turning push off schedules. It would take push off the instance, which the next
+ * client registered for the user reuses, and that client's incoming calls would stop arriving. Terminating the
+ * client cancels it too, but only once its calls have ended.
+ *
+ * The member reached is not typed, and `tests/adapter/sinch-rtc-internals.test.ts` checks it.
+ */
+function keepPushOnInstance(client: SinchClient): void {
+  const { instanceController } = client as { instanceController?: { terminate?: () => void } };
+  instanceController?.terminate?.();
+}
+
 /** How long an invite waits for the dialing call to end before the library gets it anyway. */
 const endDialingTimeout = 2_000;
 
@@ -120,6 +132,10 @@ class SinchAdapter implements ProviderAdapter {
   #answerRetryAt = new Map<string, number>();
   /** Placed calls that have not connected yet, each with what to run once it has ended. */
   #dialing = new Map<string, Array<() => void>>();
+  /** How many things keep each client up: its calls, the ones still being placed included. */
+  #holds = new WeakMap<SinchClient, number>();
+  /** Clients that were unregistered. Each is terminated, which hangs up its calls, once nothing holds it. */
+  #unregistered = new WeakSet<SinchClient>();
   #incomingListeners: Array<(call: IncomingCall) => void> = [];
   #callEventListeners: Array<(event: CallEvent) => void> = [];
 
@@ -140,14 +156,17 @@ class SinchAdapter implements ProviderAdapter {
   }
 
   async call(target: CallTarget): Promise<string> {
-    const { callClient } = this.#started();
+    const client = this.#started();
+    const { callClient } = client;
     return this.#placed(
+      client,
       target.kind === 'user' ? callClient.callUser(target.id) : callClient.callPhoneNumber(target.number),
     );
   }
 
   async joinConference(room: string): Promise<string> {
-    return this.#placed(this.#started().callClient.callConference(room));
+    const client = this.#started();
+    return this.#placed(client, client.callClient.callConference(room));
   }
 
   async answer(callId: string): Promise<void> {
@@ -234,8 +253,8 @@ class SinchAdapter implements ProviderAdapter {
         client.addListener({
           onCredentialsRequired: (_, registration) => void registration.register(this.#credential),
           onClientStarted: ({ callClient }) => {
-            callClient.addListener({ onIncomingCall: (_, call) => this.#receive(call) });
-            if (this.#options.endDialingCallOnIncoming) this.#endDialingCallOnInvite(callClient);
+            callClient.addListener({ onIncomingCall: (_, call) => this.#receive(client, call) });
+            if (this.#options.endDialingCallOnIncoming) this.#endDialingCallOnInvite(client);
             if (this.#inputDeviceId !== undefined) this.#useInput(callClient, this.#inputDeviceId);
             resolve();
           },
@@ -253,10 +272,34 @@ class SinchAdapter implements ProviderAdapter {
   }
 
   async #stop(client: SinchClient): Promise<void> {
+    this.#hold(client);
+    this.#unregistered.add(client);
     try {
-      await client.disableManagedPushSupport();
+      const disabled = client.disableManagedPushSupport();
+      keepPushOnInstance(client);
+      await disabled;
     } finally {
-      client.terminate();
+      this.#release(client);
+    }
+  }
+
+  #hold(client: SinchClient): void {
+    this.#holds.set(client, (this.#holds.get(client) ?? 0) + 1);
+  }
+
+  /** Unregistering leaves calls in progress alone, so the last of a client's calls to end terminates it. */
+  #release(client: SinchClient): void {
+    const holds = (this.#holds.get(client) ?? 0) - 1;
+    this.#holds.set(client, holds);
+    if (holds === 0 && this.#unregistered.has(client)) client.terminate();
+  }
+
+  /** Releases a client after a call, whose own outcome a client that fails to terminate must not replace. */
+  #releaseAfterCall(client: SinchClient): void {
+    try {
+      this.#release(client);
+    } catch {
+      // The app unregistered this client earlier and has nothing left to do about it.
     }
   }
 
@@ -268,20 +311,20 @@ class SinchAdapter implements ProviderAdapter {
   /**
    * With `endDialingCallOnIncoming`, an invite that finds only a call still dialing hangs that call up and
    * reaches the library once it has ended, so the library sees no call and announces the invite as usual.
-   * Two calls never exist together: the library keeps one signaling subscription and one stats collector,
-   * and ends both whenever any call ends. A connected call, or an invite still ringing, is left alone, and
-   * the library ends the new invite as it always did.
+   * Two calls never exist together: the library ends an invite that finds a call in progress. A connected
+   * call, or an invite still ringing, is left alone, and the library ends the new invite as it always did.
    *
    * The members reached are not typed. When one is missing nothing is wrapped, and
    * `tests/adapter/sinch-rtc-internals.test.ts` fails first.
    */
-  #endDialingCallOnInvite(callClient: CallClient): void {
-    const instance = (callClient as { getInstance?: () => InviteHandler | undefined }).getInstance?.();
+  #endDialingCallOnInvite(client: SinchClient): void {
+    const instance = (client.callClient as { getInstance?: () => InviteHandler | undefined }).getInstance?.();
     const onInvite = instance?.onInvite;
     if (!instance || typeof onInvite !== 'function') return;
 
     instance.onInvite = async (invite: unknown) => {
-      if (addressedHere(invite, instance.instanceId)) await this.#endDialing();
+      if (addressedHere(invite, instance.instanceId) && !this.#unregistered.has(client))
+        await this.#endDialing();
       return onInvite.call(instance, invite);
     };
   }
@@ -317,15 +360,20 @@ class SinchAdapter implements ProviderAdapter {
     return (this.#audio ??= this.#options.audioElement ?? new Audio());
   }
 
-  async #placed(placing: Promise<Call>): Promise<string> {
-    const call = await placing.catch(rethrow);
-    if (!call.outgoingStream?.getAudioTracks().length) {
-      guard(() => call.hangup());
-      throw new MediaPermissionError();
+  async #placed(client: SinchClient, placing: Promise<Call>): Promise<string> {
+    this.#hold(client);
+    try {
+      const call = await placing.catch(rethrow);
+      if (!call.outgoingStream?.getAudioTracks().length) {
+        guard(() => call.hangup());
+        throw new MediaPermissionError();
+      }
+      this.#play(call);
+      this.#dialing.set(call.id, []);
+      return this.#track(client, call);
+    } finally {
+      this.#releaseAfterCall(client);
     }
-    this.#play(call);
-    this.#dialing.set(call.id, []);
-    return this.#track(call);
   }
 
   #play(call: Call): void {
@@ -334,12 +382,28 @@ class SinchAdapter implements ProviderAdapter {
     audio.srcObject = call.incomingStream ?? null;
   }
 
-  #receive(call: Call): void {
-    this.#track(call);
+  #receive(client: SinchClient, call: Call): void {
+    if (this.#unregistered.has(client)) return this.#leaveRinging(client, call);
+    this.#track(client, call);
     for (const listener of this.#incomingListeners) listener({ callId: call.id, from: call.remoteUserId });
   }
 
-  #track(call: Call): string {
+  /**
+   * A call that reaches an unregistered client is announced to nobody, but still keeps that client up:
+   * terminating it would decline the call, which ends it on the user's other devices too.
+   */
+  #leaveRinging(client: SinchClient, call: Call): void {
+    const listener: CallListener = {
+      onCallEnded: () => {
+        call.removeListener(listener);
+        this.#releaseAfterCall(client);
+      },
+    };
+    this.#hold(client);
+    call.addListener(listener);
+  }
+
+  #track(client: SinchClient, call: Call): string {
     const listener: CallListener = {
       onCallProgressing: () => this.#emit({ callId: call.id, type: 'ringing' }),
       onCallAnswered: () => this.#emit({ callId: call.id, type: 'answered' }),
@@ -360,8 +424,10 @@ class SinchAdapter implements ProviderAdapter {
         const ended = this.#dialing.get(call.id);
         this.#dialing.delete(call.id);
         ended?.forEach((resume) => resume());
+        this.#releaseAfterCall(client);
       },
     };
+    this.#hold(client);
     call.addListener(listener);
     this.#calls.set(call.id, call);
     return call.id;

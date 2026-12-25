@@ -149,12 +149,10 @@ describe('SinchAdapter', () => {
     expect(lastClient().isStarted()).toBe(true);
   });
 
-  test('unregister stops incoming-call pushes and terminates the client, while a live call keeps reporting', async () => {
+  test('unregister stops incoming-call pushes and terminates the client', async () => {
     await adapter.register(providerCredential());
-    const callId = await adapter.call(phone);
 
     await adapter.unregister();
-    calls.get(callId)!.end(CallEndCause.HungUp);
 
     expect(lastClient().log).toEqual([
       'setSupportManagedPush',
@@ -162,7 +160,157 @@ describe('SinchAdapter', () => {
       'disableManagedPushSupport',
       'terminate',
     ]);
-    expect(events).toEqual([{ callId, type: 'ended', reason: 'completed' }]);
+  });
+
+  test('unregister leaves a live call alone, and terminates the client once that call has ended', async () => {
+    await adapter.register(providerCredential());
+    const client = lastClient();
+    const callId = await adapter.call(phone);
+    calls.get(callId)!.establish();
+
+    await adapter.unregister();
+    expect(client.log).toEqual(['setSupportManagedPush', 'start', 'disableManagedPushSupport']);
+    expect(events).toEqual([{ callId, type: 'connected' }]);
+
+    calls.get(callId)!.end(CallEndCause.HungUp);
+    expect(client.log).toEqual(['setSupportManagedPush', 'start', 'disableManagedPushSupport', 'terminate']);
+    expect(events).toEqual([
+      { callId, type: 'connected' },
+      { callId, type: 'ended', reason: 'completed' },
+    ]);
+  });
+
+  test('unregister leaves a call that is still being placed alone', async () => {
+    await adapter.register(providerCredential());
+    const client = lastClient();
+    const placing = adapter.call(phone);
+
+    await adapter.unregister();
+    const callId = await placing;
+    expect(client.log).not.toContain('terminate');
+    expect(events).toEqual([]);
+
+    await adapter.hangup(callId);
+    expect(client.log).toContain('terminate');
+  });
+
+  test('unregister terminates the client when the call being placed fails', async () => {
+    await adapter.register(providerCredential());
+    const client = lastClient();
+    let fail!: (error: Error) => void;
+    jest
+      .spyOn(client.callClient, 'callPhoneNumber')
+      .mockReturnValue(new Promise((_, reject) => (fail = reject)));
+    const placing = rejection(adapter.call(phone));
+
+    await adapter.unregister();
+    expect(client.log).not.toContain('terminate');
+
+    fail(new Error('No call'));
+    await placing;
+    expect(client.log).toContain('terminate');
+  });
+
+  test('registering again during a call leaves the new client running when that call ends', async () => {
+    await adapter.register(providerCredential());
+    const first = lastClient();
+    const callId = await adapter.call(phone);
+    await adapter.unregister();
+    await adapter.register(providerCredential());
+    const second = lastClient();
+
+    calls.get(callId)!.end(CallEndCause.HungUp);
+    expect(first.log).toContain('terminate');
+    expect(second).not.toBe(first);
+    expect(second.isStarted()).toBe(true);
+  });
+
+  test('unregister during a call leaves push on the instance, which registering again reuses', async () => {
+    jest.useFakeTimers();
+    await adapter.register(providerCredential());
+    const client = lastClient();
+    await adapter.call(phone);
+
+    await adapter.unregister();
+    jest.advanceTimersByTime(1_000);
+
+    expect(client.log).toEqual(['setSupportManagedPush', 'start', 'disableManagedPushSupport']);
+  });
+
+  test('a client that was unregistered is terminated when its own calls end, whatever the next one is doing', async () => {
+    await adapter.register(providerCredential());
+    const first = lastClient();
+    const firstCall = calls.get(await adapter.call(phone))!;
+    await adapter.unregister();
+    await adapter.register(providerCredential());
+    const second = lastClient();
+    const secondCall = second.callClient.receiveCall(`${prefix}_ben`);
+
+    firstCall.end(CallEndCause.HungUp);
+    expect(first.log).toContain('terminate');
+    expect(second.log).not.toContain('terminate');
+    expect(secondCall.details.endCause).toBe(CallEndCause.None);
+  });
+
+  test('a client that was unregistered announces no call, and does not decline one either', async () => {
+    const incoming: string[] = [];
+    adapter.onIncoming(({ callId }) => incoming.push(callId));
+    await adapter.register(providerCredential());
+    const first = lastClient();
+    let fail!: (error: Error) => void;
+    jest
+      .spyOn(first.callClient, 'callPhoneNumber')
+      .mockReturnValue(new Promise((_, reject) => (fail = reject)));
+    const placing = rejection(adapter.call(phone));
+    await adapter.unregister();
+    await adapter.register(providerCredential());
+
+    const ringing = first.callClient.receiveCall(`${prefix}_ben`);
+    expect(incoming).toEqual([]);
+
+    fail(new Error('No call'));
+    await placing;
+    expect(ringing.details.endCause).toBe(CallEndCause.None);
+    expect(first.log).not.toContain('terminate');
+
+    ringing.end(CallEndCause.Canceled);
+    expect(events).toEqual([]);
+    expect(first.log).toContain('terminate');
+  });
+
+  test('a client that fails to terminate leaves the outcome of its last call alone', async () => {
+    const failing = async () => {
+      await adapter.register(providerCredential());
+      jest.spyOn(lastClient(), 'terminate').mockImplementation(() => {
+        throw new Error('Not terminated');
+      });
+      return lastClient();
+    };
+
+    const client = await failing();
+    const call = calls.get(await adapter.call(phone))!;
+    await adapter.unregister();
+    expect(() => call.end(CallEndCause.HungUp)).not.toThrow();
+    expect(events).toEqual([{ callId: call.id, type: 'ended', reason: 'completed' }]);
+    expect(client.terminate).toHaveBeenCalledTimes(1);
+
+    (await failing()).callClient.microphoneDenied = true;
+    const placing = rejection(adapter.call(phone));
+    await adapter.unregister();
+    expect(await placing).toBeInstanceOf(MediaPermissionError);
+    expect(lastClient().terminate).toHaveBeenCalledTimes(1);
+  });
+
+  test('unregister with no call left rejects when the client fails to terminate', async () => {
+    await adapter.register(providerCredential());
+    const failure = new Error('Not terminated');
+    jest.spyOn(lastClient(), 'terminate').mockImplementation(() => {
+      throw failure;
+    });
+
+    const error = await rejection(adapter.unregister());
+    expect(error).toMatchObject(unmapped);
+    expect(providerDetailOf(error)).toBe(failure);
   });
 
   test.each<[string, (adapter: ProviderAdapter) => Promise<string>, { method: string; destination: string }]>(
@@ -466,6 +614,17 @@ describe('SinchAdapter', () => {
       expect(placed.details.endCause).toBe(CallEndCause.None);
       expect(incoming).toEqual([]);
       expect(invite!.details.endCause).toBe(CallEndCause.Canceled);
+    });
+
+    test('leaves the dialing call alone when the client was unregistered', async () => {
+      await register({ endDialingCallOnIncoming: true });
+      const placed = calls.get(await adapter.call(phone))!;
+      await adapter.unregister();
+
+      await lastClient().callClient.invite(`${prefix}_ben`);
+
+      expect(placed.details.endCause).toBe(CallEndCause.None);
+      expect(incoming).toEqual([]);
     });
 
     test("leaves the dialing call alone when the invite is for another of the user's devices", async () => {

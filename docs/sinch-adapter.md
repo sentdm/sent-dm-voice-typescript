@@ -3,16 +3,17 @@
 Internal notes on `packages/voice-client/src/adapter/sinch.ts`, the only code that touches `sinch-rtc`. Nothing here is part of
 the public surface, and none of it ships in the package.
 
-Findings marked _source_ come from reading `sinch-rtc` 2.49.11. They stay provisional until the manual
+Findings marked _source_ come from reading `sinch-rtc` 2.52.7. They stay provisional until the manual
 checklist at the end has been run against a live application.
 
 ## Version
 
-- `sinch-rtc` is pinned to exactly `2.49.11` (released 2026-09-18) and bundled into the published package, so
+- `sinch-rtc` is pinned to exactly `2.52.7` (released 2026-12-22) and bundled into the published package, so
   apps install no provider package. `pubnub`, which it uses, stays a dependency of `@sentdm/voice-client`: its
   licence allows redistributing it only unmodified.
 - Release cadence in 2026: 2.42.6 (Feb 25), 2.44.4 (Mar 16), 2.45.5 (Apr 8), 2.46.8 (Apr 16), 2.46.9 (Apr 20),
-  2.47.7 (Jun 23), 2.48.11 (Jul 15), 2.49.11 (Sep 18): a minor release every three to eight weeks.
+  2.47.7 (Jun 23), 2.48.11 (Jul 15), 2.49.11 (Sep 18), 2.50.11 (Oct 26), 2.52.7 (Dec 22): a minor release every
+  one to nine weeks.
 - Before upgrading, re-check every call listed in [Calls](#calls), the listener callbacks in [Events](#events),
   `CallEndCause`, the quality warning names and thresholds, the untyped `getPeerConnectionStats()` and the
   invite handler the adapter wraps (see [Incoming calls](#incoming-calls)), then run the checklist.
@@ -41,7 +42,16 @@ the WebRTC bundle out of pages that never register. A load that fails rejects wi
 - `onCredentialsRequired` is answered with the latest credential given to `register()`. Registering again
   while registered only replaces that credential.
 - `unregister()` calls `disableManagedPushSupport()`, which unregisters the service worker so an incoming push
-  can no longer restart the client, then `terminate()`. Live calls keep running.
+  can no longer restart the client, then `terminate()`. Live calls keep running: _source:_ since 2.50.11
+  `terminate()` hangs up every call of the client, so the adapter holds it back until none of that client's
+  calls is live, being placed or ringing. Until then the client announces no call, also when another one has
+  been registered since. _Source:_ terminating a client declines a call that still rings on it, which ends the
+  call for the caller, so an unannounced one is left to ring out.
+- _Source:_ `disableManagedPushSupport()` schedules an update that takes push off the instance 500 ms later, and
+  `terminate()` cancels it. A client kept up for a call would send it, and registering again reuses the instance:
+  the next client puts push back only when its service worker registers within 500 ms. So the adapter cancels the
+  update itself, through the instance controller, which is not typed; `tests/adapter/sinch-rtc-internals.test.ts`
+  checks it against the pinned library.
 
 ## Incoming calls
 
@@ -99,10 +109,10 @@ the WebRTC bundle out of pages that never register. A load that fails rejects wi
   the latest placed call from the moment it is placed (early media) or the latest answered incoming call, and
   is cleared when that call ends.
 - A call that has ended is forgotten, and controls on it do nothing: `sinch-rtc` throws on a second hangup.
-- _Source:_ one call at a time. Every call shares one signaling subscription and one stats collector, which
-  `sinch-rtc` cancels and resets when any call ends (`CallClientInstance.addCallListener`), so a second live
-  call loses its signaling; the core refuses `connect()` and `joinConference()`
-  with `CALL_IN_PROGRESS` while a call is live or an invite is pending.
+- One call at a time: the core refuses `connect()` and `joinConference()` with `CALL_IN_PROGRESS` while a call
+  is live or an invite is pending. _Source:_ up to 2.49.11 a second live call lost its signaling when either one
+  ended. Since 2.52.7 the shared subscription is kept until the last call ends
+  (`CallClientInstance.addCallListener`), and an invite that arrives during a call is still ended.
 - _Source:_ a placed call whose `getUserMedia` failed carries an empty outgoing stream and no error. The adapter
   hangs it up and rejects with `MediaPermissionError`.
 
@@ -163,7 +173,7 @@ Provisional until observed.
 | `OtherDeviceAnswered` | another device of the same identity answered                          | `completed` |                 |
 | `Denied`              | the callee declined, this endpoint included when it rejects an invite | `busy`      |                 |
 | `NoAnswer`            | `sinch-rtc`'s setup timeout: 45 s outbound, 60 s inbound              | `noAnswer`  |                 |
-| `Timeout`             | not produced by 2.49.11                                               | `noAnswer`  |                 |
+| `Timeout`             | not produced by 2.52.7                                                | `noAnswer`  |                 |
 | `Failure`             | a remote error, a failed call-setup request, ICE failure              | `failed`    | mapped as below |
 | `Inactive`            | media disconnected for five minutes                                   | `failed`    | `NetworkError`  |
 
@@ -186,10 +196,11 @@ Unmapped errors keep the raw error as provider detail, which apps cannot read fr
 reports as `provider_error` (its `domain` is Sinch's `ErrorType`: 0 Generic, 1 Network, 2 Session, 3 Api,
 4 Persistence, 5 Sip, 6 Http). Known ones:
 
-- Registration failures. `sinch-rtc` reports every failed start as `Unable to create instance!` and only logs the
-  cause, so a rejected token, a network failure and a push setup failure look alike.
+- Registration failures. _Source:_ since 2.52.7 a failed start carries its cause: a refused request is in the
+  Http domain with the response's status, no response is `NetworkServerError` (1002) in the Network domain, and
+  anything else, push setup included, is Generic. The adapter does not tell them apart yet.
 - Service worker registration failures from `setSupportManagedPush()`.
-- `sendDtmf()` rejecting keys outside `0-9`, `#`, `*` and `A-D`.
+- `sendDtmf()` rejecting keys outside `0-9`, `#`, `*`, `A-D` and `,` (a pause).
 - `setSinkId()` rejecting an id the page cannot list (`NotFoundError`). Output ids are only listed once the
   microphone has been opened in the page, so a saved output device can fail until the first call.
 - Failed call-setup requests (HTTP domain), for example `Unable to connect call`.
@@ -227,7 +238,9 @@ error to [Error mapping](#error-mapping).
 4. App to phone: answer; busy; no answer; the phone declines.
 5. Phone to app: answer; decline; the caller hangs up first; a withheld number.
 6. A room: join, leave.
-7. During a call: mute, digits into a menu, `getStats`, switch the output and the input device.
+7. During a call: mute, digits into a menu, `getStats`, switch the output and the input device. Then unregister,
+   and confirm the call goes on until it is hung up. Do it again, registering during the call: a call that
+   arrives after that rings, and hanging up the first leaves it alone.
 8. One identity in two tabs and on two devices: who rings, who can answer, what the others see.
 9. Refresh: a short-lived token; a token provider that starts failing mid-call.
 10. Read `call.headers` on both sides of a call.
