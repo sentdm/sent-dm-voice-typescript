@@ -43,8 +43,14 @@ the WebRTC bundle out of pages that never register. A load that fails rejects wi
   while registered only replaces that credential.
 - `unregister()` calls `disableManagedPushSupport()`, which unregisters the service worker so an incoming push
   can no longer restart the client, then `terminate()`. Live calls keep running: _source:_ since 2.50.11
-  `terminate()` hangs up every call of the client, so the adapter holds it back until no call is live or being
-  placed.
+  `terminate()` hangs up every call of the client, so the adapter holds it back until none of that client's
+  calls is live, being placed or ringing. Until then the client announces no call, also when another one has
+  been registered since. _Source:_ terminating a client declines a call that still rings on it, which ends the
+  call for the caller, so an unannounced one is left to ring out.
+- _Source:_ `disableManagedPushSupport()` schedules an update that takes push off the instance 500 ms later, and
+  `terminate()` cancels it. A client kept up for a call therefore sends it. Registering again reuses the instance
+  and schedules one that puts push back, which is skipped when the service worker takes longer than those 500 ms
+  to register: checklist step 7 covers a call that arrives after that.
 
 ## Incoming calls
 
@@ -232,7 +238,8 @@ error to [Error mapping](#error-mapping).
 5. Phone to app: answer; decline; the caller hangs up first; a withheld number.
 6. A room: join, leave.
 7. During a call: mute, digits into a menu, `getStats`, switch the output and the input device. Then unregister,
-   and confirm the call goes on until it is hung up.
+   and confirm the call goes on until it is hung up. Do it again, registering during the call: a call that
+   arrives after that rings, and hanging up the first leaves it alone.
 8. One identity in two tabs and on two devices: who rings, who can answer, what the others see.
 9. Refresh: a short-lived token; a token provider that starts failing mid-call.
 10. Read `call.headers` on both sides of a call.
