@@ -120,6 +120,10 @@ class SinchAdapter implements ProviderAdapter {
   #answerRetryAt = new Map<string, number>();
   /** Placed calls that have not connected yet, each with what to run once it has ended. */
   #dialing = new Map<string, Array<() => void>>();
+  /** Calls asked for that the library has not handed back yet. */
+  #placing = 0;
+  /** Unregistered clients that still have to be terminated, which hangs up their calls. */
+  #leaving: SinchClient[] = [];
   #incomingListeners: Array<(call: IncomingCall) => void> = [];
   #callEventListeners: Array<(event: CallEvent) => void> = [];
 
@@ -256,8 +260,15 @@ class SinchAdapter implements ProviderAdapter {
     try {
       await client.disableManagedPushSupport();
     } finally {
-      client.terminate();
+      this.#leaving.push(client);
+      this.#terminateLeaving();
     }
+  }
+
+  /** Unregistering leaves calls in progress alone, so a client is only terminated once none is left. */
+  #terminateLeaving(): void {
+    if (this.#calls.size > 0 || this.#placing > 0) return;
+    for (const client of this.#leaving.splice(0)) client.terminate();
   }
 
   #started(): SinchClient {
@@ -268,9 +279,8 @@ class SinchAdapter implements ProviderAdapter {
   /**
    * With `endDialingCallOnIncoming`, an invite that finds only a call still dialing hangs that call up and
    * reaches the library once it has ended, so the library sees no call and announces the invite as usual.
-   * Two calls never exist together: the library keeps one signaling subscription and one stats collector,
-   * and ends both whenever any call ends. A connected call, or an invite still ringing, is left alone, and
-   * the library ends the new invite as it always did.
+   * Two calls never exist together: the library ends an invite that finds a call in progress. A connected
+   * call, or an invite still ringing, is left alone, and the library ends the new invite as it always did.
    *
    * The members reached are not typed. When one is missing nothing is wrapped, and
    * `tests/adapter/sinch-rtc-internals.test.ts` fails first.
@@ -318,14 +328,20 @@ class SinchAdapter implements ProviderAdapter {
   }
 
   async #placed(placing: Promise<Call>): Promise<string> {
-    const call = await placing.catch(rethrow);
-    if (!call.outgoingStream?.getAudioTracks().length) {
-      guard(() => call.hangup());
-      throw new MediaPermissionError();
+    this.#placing++;
+    try {
+      const call = await placing.catch(rethrow);
+      if (!call.outgoingStream?.getAudioTracks().length) {
+        guard(() => call.hangup());
+        throw new MediaPermissionError();
+      }
+      this.#play(call);
+      this.#dialing.set(call.id, []);
+      return this.#track(call);
+    } finally {
+      this.#placing--;
+      this.#terminateLeaving();
     }
-    this.#play(call);
-    this.#dialing.set(call.id, []);
-    return this.#track(call);
   }
 
   #play(call: Call): void {
@@ -360,6 +376,7 @@ class SinchAdapter implements ProviderAdapter {
         const ended = this.#dialing.get(call.id);
         this.#dialing.delete(call.id);
         ended?.forEach((resume) => resume());
+        this.#terminateLeaving();
       },
     };
     call.addListener(listener);

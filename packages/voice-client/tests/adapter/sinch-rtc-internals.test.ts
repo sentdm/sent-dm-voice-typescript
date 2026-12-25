@@ -1,4 +1,5 @@
 import { CallClientInstance } from 'sinch-rtc/npm/src/calling/CallClientInstance';
+import { DefaultSinchClient } from 'sinch-rtc/npm/src/DefaultSinchClient';
 import { DefaultCallClient } from 'sinch-rtc/npm/src/calling/DefaultCallClient';
 
 /**
@@ -32,7 +33,15 @@ describe('the parts of sinch-rtc the adapter reaches into', () => {
     expect(String(CallClientInstance)).toContain('this.instanceId = instanceId');
   });
 
-  test('ending any call cancels the one signaling subscription, which is why two calls never coexist', () => {
-    expect(String(CallClientInstance)).toMatch(/onCallEnded:[\s\S]{0,400}this\.cancelSubscription\(\)/);
+  test('calls share one signaling subscription, which the last of them to end cancels', () => {
+    expect(String(CallClientInstance)).toMatch(
+      /onCallEnded:[\s\S]{0,400}if \(!this\.hasActiveCall\(\)\)\s+this\.cancelSubscription\(\)/,
+    );
+  });
+
+  test('terminating the client hangs up its calls, so the adapter waits for the last one to end', () => {
+    const client = DefaultSinchClient.prototype as unknown as Record<string, unknown>;
+    expect(String(client['terminate'])).toContain('this.stop()');
+    expect(String(client['stop'])).toContain('this.defaultCallClient.terminateActiveCalls()');
   });
 });

@@ -258,9 +258,13 @@ export class FakeClient {
     this.log.push('disableManagedPushSupport');
   }
 
+  /** As the library does: every call still in progress is hung up with the client. */
   terminate(): void {
     this.#started = false;
     this.log.push('terminate');
+    for (const call of this.callClient.getInstance().calls) {
+      if (call.details.endCause === CallEndCause.None) call.hangup();
+    }
   }
 }
 
